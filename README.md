@@ -46,7 +46,7 @@ Executed end-to-end via `python -m processing.run_demo --output-dir runtime_data
 | **Lifecycle enforcement** | `1.0.0 / run_20261226_001` automatically transitioned `promoted` → **`deprecated`** when `1.1.0 / run_20261226_002` passed gates and became **`promoted`** |
 | **Export bundle** | Valid 4-sheet `.xlsx` (`Executive_Summary`, `Extraction_Variations`, `ML_Predictions_Sample`, `Run_Audit`) + full `csv.gz` snapshot (`747` predictions; Parquet when `pyarrow` is installed) + SHA-256 sidecar manifest |
 | **Observability outputs** | Structured JSON event log (`pipeline_events.jsonl`) + Prometheus exposition file (`pipeline.prom`) + healthcheck JSON (`healthy: true`) |
-| **Automated verification** | `ruff check .` (0 errors), `docker compose config --quiet` (OK), `pytest -q` (**9 passed**) |
+| **Automated verification** | `ruff check .` (0 errors), `docker compose config --quiet` (OK), `pytest -q` (**19 passed**) |
 
 ### ML Comparison & Drift Monitoring (`v1.1.0 / run_20261226_002`)
 

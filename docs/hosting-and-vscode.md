@@ -61,13 +61,13 @@ Pre-configured VS Code tasks (`.vscode/tasks.json`) are available via **Terminal
 
 ---
 
-## 3. Honest Checklist: What Is Still Missing for Production
+## 3. Production Wiring Status & Remaining Items
 
-| Gap | Current State | What Needs to Be Added |
+| Component | Status | Notes |
 | --- | --- | --- |
-| **PostgreSQL runtime driver wiring** | `infra/sql/001..003` DDL, partitions, triggers, and `pg_isready` healthchecks are ready; Python workers currently execute against 3 isolated SQLite files (`ThreeDBStore`) for guaranteed zero-infra reliability. | Add a `psycopg` adapter in `processing/storage.py` (translating `?` → `%s` and SQLite trigger/date functions) and verify live against Postgres 16 containers. |
-| **RabbitMQ live client** | Broker, `pipeline.dlx`, and `pipeline.dlq` are configured in `infra/rabbitmq/definitions.json`. | Add a `pika` publisher/consumer in `ingestion/` and `exporters/` (currently DLQ events write to `raw_dlq_events` + JSONL). |
-| **MinIO S3 live client** | MinIO container + `minio_init` bucket creation are configured. | Add a `boto3` S3 uploader in `exporters/` and `ml/` (currently artifacts save to `runtime_data/`). |
-| **Redis live caching** | Redis container with AOF persistence is configured. | Add `redis-py` session/query caching in `dashboard/app.py`. |
-| **Live Kaggle / IBM source downloads** | Deterministic synthetic fixtures (`ingestion/make_fixtures.py`) mimic Kaggle, IBM, and open-gov schemas. | Add authenticated `kaggle` CLI/API and HTTPS connectors under `ingestion/` behind `.env` credentials. |
-| **Public live URL** | Configs included (`.devcontainer/`, `render.yaml`). | Push to GitHub and launch Codespaces or connect Render/Streamlit Cloud to generate your live URL. |
+| **PostgreSQL (`psycopg` v3) adapter** | **Implemented & unit-tested** | `ThreeDBStore` (`processing/storage.py`) supports `STORAGE_BACKEND=postgres` with `translate_sql_for_postgres()`, `ON CONFLICT DO NOTHING`, `NOW()`, `PostgresConnWrapper`, and `infra/sql/001..003` initialization. Verify against live Postgres 16 containers on Docker/Codespaces. |
+| **RabbitMQ (`pika`) publisher & DLQ** | **Implemented & unit-tested** | `RabbitMQPublisher` (`processing/integrations.py`) publishes persistent JSON events to `pipeline.events` and routes malformed rows to `pipeline.dlx` → `pipeline.dlq`. |
+| **MinIO / S3 (`boto3`) client** | **Implemented & unit-tested** | `ObjectStorageClient` (`processing/integrations.py`) uploads `.xlsx`, Parquet/`csv.gz` snapshots, and sidecar manifests, lists objects, and generates presigned URLs. |
+| **Redis (`redis-py`) cache** | **Implemented & unit-tested** | `RedisCacheClient` (`processing/integrations.py`) caches manifests and active-promoted metadata for `dashboard/app.py` with TTL and prefix invalidation. |
+| **Live Kaggle / HTTPS connectors** | **Implemented & unit-tested** | `ingestion/connectors.py` + `ingestion/cli.py` provide streaming HTTPS CSV fetch with SHA-256 verification, authenticated Kaggle CLI download with Zip Slip protection, and credential validation. |
+| **Live multi-container verification & public URL** | **Needs Docker host / GitHub push** | Run `docker compose up -d --build` in GitHub Codespaces (`.devcontainer/`) or locally to smoke-test live containers and expose a public port `8501` URL. |
