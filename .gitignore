@@ -10,6 +10,7 @@ cleansed/
 downloads/
 exports/
 artifacts/
+runtime_data/
 
 # Kaggle & IBM dataset dumps (never commit large or licensed raw files)
 kaggle_data/

@@ -1,0 +1,85 @@
+{
+  "rabbit_version": "3.13",
+  "vhosts": [
+    { "name": "/" }
+  ],
+  "exchanges": [
+    {
+      "name": "pipeline.events",
+      "vhost": "/",
+      "type": "topic",
+      "durable": true,
+      "auto_delete": false,
+      "internal": false,
+      "arguments": {}
+    },
+    {
+      "name": "pipeline.dlx",
+      "vhost": "/",
+      "type": "direct",
+      "durable": true,
+      "auto_delete": false,
+      "internal": false,
+      "arguments": {}
+    }
+  ],
+  "queues": [
+    {
+      "name": "pipeline.ingest.queue",
+      "vhost": "/",
+      "durable": true,
+      "auto_delete": false,
+      "arguments": {
+        "x-dead-letter-exchange": "pipeline.dlx",
+        "x-dead-letter-routing-key": "dlq",
+        "x-queue-type": "classic"
+      }
+    },
+    {
+      "name": "pipeline.exports.queue",
+      "vhost": "/",
+      "durable": true,
+      "auto_delete": false,
+      "arguments": {
+        "x-dead-letter-exchange": "pipeline.dlx",
+        "x-dead-letter-routing-key": "dlq",
+        "x-queue-type": "classic"
+      }
+    },
+    {
+      "name": "pipeline.dlq",
+      "vhost": "/",
+      "durable": true,
+      "auto_delete": false,
+      "arguments": {
+        "x-message-ttl": 604800000
+      }
+    }
+  ],
+  "bindings": [
+    {
+      "source": "pipeline.events",
+      "vhost": "/",
+      "destination": "pipeline.ingest.queue",
+      "destination_type": "queue",
+      "routing_key": "ingest.#",
+      "arguments": {}
+    },
+    {
+      "source": "pipeline.events",
+      "vhost": "/",
+      "destination": "pipeline.exports.queue",
+      "destination_type": "queue",
+      "routing_key": "export.#",
+      "arguments": {}
+    },
+    {
+      "source": "pipeline.dlx",
+      "vhost": "/",
+      "destination": "pipeline.dlq",
+      "destination_type": "queue",
+      "routing_key": "dlq",
+      "arguments": {}
+    }
+  ]
+}

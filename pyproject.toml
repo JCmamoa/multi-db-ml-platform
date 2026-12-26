@@ -1,0 +1,49 @@
+[build-system]
+requires = ["setuptools>=68", "wheel"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "multi-db-ml-platform"
+version = "1.0.0"
+description = "Three-database reproducible data pipeline, batch ML lineage registry, drift monitoring, and async spreadsheet exporter."
+readme = "README.md"
+license = { text = "MIT" }
+requires-python = ">=3.10"
+dependencies = [
+    "numpy>=1.26,<3",
+    "pandas>=2.2,<3",
+    "scikit-learn>=1.5,<2",
+    "scipy>=1.13,<2",
+    "joblib>=1.4,<2",
+    "openpyxl>=3.1,<4",
+    "pyarrow>=16,<20",
+    "psycopg[binary]>=3.2,<4",
+    "matplotlib>=3.8,<4",
+    "Pillow>=10,<12",
+    "streamlit>=1.38,<2",
+]
+
+[project.optional-dependencies]
+dev = [
+    "pytest>=8,<9",
+    "ruff>=0.6,<1",
+]
+
+[tool.setuptools.packages.find]
+include = ["ingestion*", "processing*", "ml*", "exporters*", "dashboard*"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+addopts = "-ra"
+filterwarnings = [
+    "ignore::DeprecationWarning",
+]
+
+[tool.ruff]
+line-length = 100
+target-version = "py310"
+exclude = [".venv", "data", "runtime_data", "docs"]
+
+[tool.ruff.lint]
+select = ["E", "F", "I", "W", "B", "UP"]
+ignore = ["E501"]

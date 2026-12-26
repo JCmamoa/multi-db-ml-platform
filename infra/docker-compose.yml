@@ -1,0 +1,289 @@
+name: multi-db-ml-platform
+
+services:
+  # ---------------------------------------------------------------------------
+  # Database 1: Extracted DB (Staging / Landing — append-only source mirrors)
+  # ---------------------------------------------------------------------------
+  extracted_db:
+    image: postgres:16-alpine
+    container_name: mdmp_extracted_db
+    restart: unless-stopped
+    environment:
+      POSTGRES_DB: ${EXTRACTED_DB_NAME:-extracted_db}
+      POSTGRES_USER: ${EXTRACTED_DB_USER:-extracted_user}
+      POSTGRES_PASSWORD: ${EXTRACTED_DB_PASSWORD:-change-me-extracted}
+    ports:
+      - "${EXTRACTED_DB_PORT:-5433}:5432"
+    volumes:
+      - extracted_db_data:/var/lib/postgresql/data
+      - ./sql/001_extracted_db.sql:/docker-entrypoint-initdb.d/001_extracted_db.sql:ro
+    networks:
+      - extracted_net
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ${EXTRACTED_DB_USER:-extracted_user} -d ${EXTRACTED_DB_NAME:-extracted_db}"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+      start_period: 10s
+
+  # ---------------------------------------------------------------------------
+  # Database 2: Raw DB (Bronze — immutable normalized audit store)
+  # ---------------------------------------------------------------------------
+  raw_db:
+    image: postgres:16-alpine
+    container_name: mdmp_raw_db
+    restart: unless-stopped
+    environment:
+      POSTGRES_DB: ${RAW_DB_NAME:-raw_db}
+      POSTGRES_USER: ${RAW_DB_USER:-raw_user}
+      POSTGRES_PASSWORD: ${RAW_DB_PASSWORD:-change-me-raw}
+    ports:
+      - "${RAW_DB_PORT:-5434}:5432"
+    volumes:
+      - raw_db_data:/var/lib/postgresql/data
+      - ./sql/002_raw_db.sql:/docker-entrypoint-initdb.d/002_raw_db.sql:ro
+    networks:
+      - raw_net
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ${RAW_DB_USER:-raw_user} -d ${RAW_DB_NAME:-raw_db}"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+      start_period: 10s
+
+  # ---------------------------------------------------------------------------
+  # Database 3: Cleansing DB (Silver + Gold — curated features, manifests, ML)
+  # ---------------------------------------------------------------------------
+  cleansing_db:
+    image: postgres:16-alpine
+    container_name: mdmp_cleansing_db
+    restart: unless-stopped
+    environment:
+      POSTGRES_DB: ${CLEANSING_DB_NAME:-cleansing_db}
+      POSTGRES_USER: ${CLEANSING_DB_USER:-cleansing_user}
+      POSTGRES_PASSWORD: ${CLEANSING_DB_PASSWORD:-change-me-cleansing}
+    ports:
+      - "${CLEANSING_DB_PORT:-5435}:5432"
+    volumes:
+      - cleansing_db_data:/var/lib/postgresql/data
+      - ./sql/003_cleansing_db.sql:/docker-entrypoint-initdb.d/003_cleansing_db.sql:ro
+    networks:
+      - cleansing_net
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ${CLEANSING_DB_USER:-cleansing_user} -d ${CLEANSING_DB_NAME:-cleansing_db}"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+      start_period: 10s
+
+  # ---------------------------------------------------------------------------
+  # Message Broker: RabbitMQ + Dead-Letter Exchange / Queue for failed chunks
+  # ---------------------------------------------------------------------------
+  rabbitmq:
+    image: rabbitmq:3.13-management-alpine
+    container_name: mdmp_rabbitmq
+    restart: unless-stopped
+    environment:
+      RABBITMQ_DEFAULT_USER: ${RABBITMQ_USER:-mdmp_mq}
+      RABBITMQ_DEFAULT_PASS: ${RABBITMQ_PASSWORD:-change-me-rabbitmq}
+      RABBITMQ_DEFAULT_VHOST: ${RABBITMQ_VHOST:-/}
+    ports:
+      - "${RABBITMQ_PORT:-5672}:5672"
+      - "${RABBITMQ_MGMT_PORT:-15672}:15672"
+    volumes:
+      - rabbitmq_data:/var/lib/rabbitmq
+      - ./rabbitmq/rabbitmq.conf:/etc/rabbitmq/rabbitmq.conf:ro
+      - ./rabbitmq/definitions.json:/etc/rabbitmq/definitions.json:ro
+    networks:
+      - platform_net
+    healthcheck:
+      test: ["CMD", "rabbitmq-diagnostics", "-q", "ping"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+      start_period: 15s
+
+  # ---------------------------------------------------------------------------
+  # Object Storage: MinIO (raw payloads, Parquet snapshots, .xlsx, models)
+  # ---------------------------------------------------------------------------
+  minio:
+    image: minio/minio:RELEASE.2024-11-07T00-52-20Z
+    container_name: mdmp_minio
+    restart: unless-stopped
+    command: server /data --console-address ":9001"
+    environment:
+      MINIO_ROOT_USER: ${OBJECT_STORAGE_ACCESS_KEY:-change-me-access-key}
+      MINIO_ROOT_PASSWORD: ${OBJECT_STORAGE_SECRET_KEY:-change-me-secret-key}
+    ports:
+      - "${OBJECT_STORAGE_PORT:-9000}:9000"
+      - "${OBJECT_STORAGE_CONSOLE_PORT:-9001}:9001"
+    volumes:
+      - minio_data:/data
+    networks:
+      - platform_net
+    healthcheck:
+      test: ["CMD", "mc", "ready", "local"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+      start_period: 10s
+
+  minio_init:
+    image: minio/mc:RELEASE.2024-11-05T11-29-45Z
+    container_name: mdmp_minio_init
+    depends_on:
+      minio:
+        condition: service_healthy
+    environment:
+      MINIO_ROOT_USER: ${OBJECT_STORAGE_ACCESS_KEY:-change-me-access-key}
+      MINIO_ROOT_PASSWORD: ${OBJECT_STORAGE_SECRET_KEY:-change-me-secret-key}
+      BUCKET_RAW: ${OBJECT_STORAGE_BUCKET_RAW:-raw-payloads}
+      BUCKET_SNAPSHOTS: ${OBJECT_STORAGE_BUCKET_SNAPSHOTS:-parquet-snapshots}
+      BUCKET_EXPORTS: ${OBJECT_STORAGE_BUCKET_EXPORTS:-async-exports}
+      BUCKET_MODELS: ${OBJECT_STORAGE_BUCKET_MODELS:-ml-artifacts}
+    entrypoint: >
+      /bin/sh -c "
+      mc alias set local http://minio:9000 $${MINIO_ROOT_USER} $${MINIO_ROOT_PASSWORD};
+      mc mb --ignore-existing local/$${BUCKET_RAW};
+      mc mb --ignore-existing local/$${BUCKET_SNAPSHOTS};
+      mc mb --ignore-existing local/$${BUCKET_EXPORTS};
+      mc mb --ignore-existing local/$${BUCKET_MODELS};
+      exit 0;
+      "
+    networks:
+      - platform_net
+    restart: "no"
+
+  # ---------------------------------------------------------------------------
+  # Cache / Session Store: Redis
+  # ---------------------------------------------------------------------------
+  redis:
+    image: redis:7-alpine
+    container_name: mdmp_redis
+    restart: unless-stopped
+    command: ["redis-server", "--appendonly", "yes"]
+    ports:
+      - "${REDIS_PORT:-6379}:6379"
+    volumes:
+      - redis_data:/data
+    networks:
+      - platform_net
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 10s
+      timeout: 3s
+      retries: 5
+
+  # ---------------------------------------------------------------------------
+  # Pipeline Worker (runs synthetic end-to-end demo & exits cleanly)
+  # ---------------------------------------------------------------------------
+  pipeline:
+    build:
+      context: ..
+      dockerfile: Dockerfile
+    container_name: mdmp_pipeline
+    environment:
+      STORAGE_BACKEND: postgres
+      EXTRACTED_DB_URL: postgresql://${EXTRACTED_DB_USER:-extracted_user}:${EXTRACTED_DB_PASSWORD:-change-me-extracted}@extracted_db:5432/${EXTRACTED_DB_NAME:-extracted_db}
+      RAW_DB_URL: postgresql://${RAW_DB_USER:-raw_user}:${RAW_DB_PASSWORD:-change-me-raw}@raw_db:5432/${RAW_DB_NAME:-raw_db}
+      CLEANSING_DB_URL: postgresql://${CLEANSING_DB_USER:-cleansing_user}:${CLEANSING_DB_PASSWORD:-change-me-cleansing}@cleansing_db:5432/${CLEANSING_DB_NAME:-cleansing_db}
+      RABBITMQ_URL: amqp://${RABBITMQ_USER:-mdmp_mq}:${RABBITMQ_PASSWORD:-change-me-rabbitmq}@rabbitmq:5672/
+      REDIS_URL: redis://redis:6379/0
+      OBJECT_STORAGE_ENDPOINT: http://minio:9000
+      OBJECT_STORAGE_ACCESS_KEY: ${OBJECT_STORAGE_ACCESS_KEY:-change-me-access-key}
+      OBJECT_STORAGE_SECRET_KEY: ${OBJECT_STORAGE_SECRET_KEY:-change-me-secret-key}
+      PIPELINE_VERSION: ${PIPELINE_VERSION:-1.0.0}
+      DATA_DIR: /app/runtime_data
+    volumes:
+      - runtime_artifacts:/app/runtime_data
+    depends_on:
+      extracted_db:
+        condition: service_healthy
+      raw_db:
+        condition: service_healthy
+      cleansing_db:
+        condition: service_healthy
+      rabbitmq:
+        condition: service_healthy
+      minio_init:
+        condition: service_completed_successfully
+      redis:
+        condition: service_healthy
+    networks:
+      - extracted_net
+      - raw_net
+      - cleansing_net
+      - platform_net
+    command: ["python", "-m", "processing.run_demo", "--output-dir", "/app/runtime_data"]
+    restart: "no"
+
+  # ---------------------------------------------------------------------------
+  # Dashboard UI: Streamlit (connects ONLY to cleansing_db + runtime artifacts)
+  # ---------------------------------------------------------------------------
+  dashboard:
+    build:
+      context: ..
+      dockerfile: Dockerfile
+    container_name: mdmp_dashboard
+    restart: unless-stopped
+    environment:
+      STORAGE_BACKEND: postgres
+      CLEANSING_DB_URL: postgresql://${CLEANSING_DB_USER:-cleansing_user}:${CLEANSING_DB_PASSWORD:-change-me-cleansing}@cleansing_db:5432/${CLEANSING_DB_NAME:-cleansing_db}
+      REDIS_URL: redis://redis:6379/0
+      OBJECT_STORAGE_ENDPOINT: http://minio:9000
+      OBJECT_STORAGE_ACCESS_KEY: ${OBJECT_STORAGE_ACCESS_KEY:-change-me-access-key}
+      OBJECT_STORAGE_SECRET_KEY: ${OBJECT_STORAGE_SECRET_KEY:-change-me-secret-key}
+      DATA_DIR: /app/runtime_data
+    ports:
+      - "${DASHBOARD_PORT:-8501}:8501"
+    volumes:
+      - runtime_artifacts:/app/runtime_data:ro
+    depends_on:
+      cleansing_db:
+        condition: service_healthy
+      pipeline:
+        condition: service_completed_successfully
+    networks:
+      # Network isolation: dashboard CANNOT reach extracted_db or raw_db.
+      - cleansing_net
+      - platform_net
+    command:
+      [
+        "streamlit",
+        "run",
+        "dashboard/app.py",
+        "--server.port=8501",
+        "--server.address=0.0.0.0",
+        "--server.headless=true",
+      ]
+    healthcheck:
+      test: ["CMD-SHELL", "curl -fsS http://localhost:8501/_stcore/health || exit 1"]
+      interval: 15s
+      timeout: 5s
+      retries: 5
+      start_period: 20s
+
+# ---------------------------------------------------------------------------
+# Isolated Docker Networks (enforces 3-DB boundary at the network layer)
+# ---------------------------------------------------------------------------
+networks:
+  extracted_net:
+    driver: bridge
+  raw_net:
+    driver: bridge
+  cleansing_net:
+    driver: bridge
+  platform_net:
+    driver: bridge
+
+# ---------------------------------------------------------------------------
+# Persistent Volumes
+# ---------------------------------------------------------------------------
+volumes:
+  extracted_db_data:
+  raw_db_data:
+  cleansing_db_data:
+  rabbitmq_data:
+  minio_data:
+  redis_data:
+  runtime_artifacts:
