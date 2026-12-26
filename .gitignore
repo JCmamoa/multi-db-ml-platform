@@ -140,7 +140,11 @@ build/
 .ipynb_checkpoints/
 *.log
 logs/
-.vscode/
+.vscode/*
+!.vscode/settings.json
+!.vscode/tasks.json
+!.vscode/extensions.json
+!.vscode/launch.json
 .idea/
 .DS_Store
 Thumbs.db

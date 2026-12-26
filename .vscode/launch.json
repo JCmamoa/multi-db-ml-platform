@@ -1,0 +1,16 @@
+{
+  "version": "0.2.0",
+  "configurations": [
+    {
+      "name": "Run Demo Pipeline",
+      "type": "debugpy",
+      "request": "launch",
+      "module": "processing.run_demo",
+      "args": ["--output-dir", "runtime_data"],
+      "cwd": "${workspaceFolder}",
+      "env": {
+        "PYTHONPATH": "${workspaceFolder}"
+      }
+    }
+  ]
+}

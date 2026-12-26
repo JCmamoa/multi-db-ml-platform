@@ -1,0 +1,15 @@
+services:
+  - type: web
+    name: multi-db-ml-platform-dashboard
+    runtime: python
+    plan: free
+    buildCommand: pip install -r requirements.txt && pip install -e . && python -m processing.run_demo --output-dir runtime_data
+    startCommand: streamlit run dashboard/app.py --server.port=$PORT --server.address=0.0.0.0 --server.headless=true
+    envVars:
+      - key: STORAGE_BACKEND
+        value: sqlite
+      - key: DATA_DIR
+        value: runtime_data
+      - key: PIPELINE_VERSION
+        value: 1.1.0
+    healthCheckPath: /_stcore/health

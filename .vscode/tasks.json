@@ -1,0 +1,39 @@
+{
+  "version": "2.0.0",
+  "tasks": [
+    {
+      "label": "MDMP: Run Local Demo (3 Isolated SQLite DBs)",
+      "type": "shell",
+      "command": "make demo",
+      "problemMatcher": []
+    },
+    {
+      "label": "MDMP: Launch Streamlit Dashboard",
+      "type": "shell",
+      "command": "make dashboard",
+      "problemMatcher": []
+    },
+    {
+      "label": "MDMP: Run Full Local CI (compose + ruff + pytest)",
+      "type": "shell",
+      "command": "make ci",
+      "group": {
+        "kind": "test",
+        "isDefault": true
+      },
+      "problemMatcher": []
+    },
+    {
+      "label": "MDMP: Start Full Docker Compose Stack",
+      "type": "shell",
+      "command": "docker compose up -d --build",
+      "problemMatcher": []
+    },
+    {
+      "label": "MDMP: Stop Docker Compose Stack",
+      "type": "shell",
+      "command": "docker compose down",
+      "problemMatcher": []
+    }
+  ]
+}

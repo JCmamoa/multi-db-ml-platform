@@ -183,7 +183,10 @@ services:
       dockerfile: Dockerfile
     container_name: mdmp_pipeline
     environment:
-      STORAGE_BACKEND: postgres
+      # Current Python runtime uses the verified 3-file SQLite store (shared volume);
+      # PostgreSQL 16 instances above initialize full production DDL & healthchecks.
+      # See docs/hosting-and-vscode.md for remaining Postgres/RabbitMQ/MinIO/Redis wiring.
+      STORAGE_BACKEND: sqlite
       EXTRACTED_DB_URL: postgresql://${EXTRACTED_DB_USER:-extracted_user}:${EXTRACTED_DB_PASSWORD:-change-me-extracted}@extracted_db:5432/${EXTRACTED_DB_NAME:-extracted_db}
       RAW_DB_URL: postgresql://${RAW_DB_USER:-raw_user}:${RAW_DB_PASSWORD:-change-me-raw}@raw_db:5432/${RAW_DB_NAME:-raw_db}
       CLEANSING_DB_URL: postgresql://${CLEANSING_DB_USER:-cleansing_user}:${CLEANSING_DB_PASSWORD:-change-me-cleansing}@cleansing_db:5432/${CLEANSING_DB_NAME:-cleansing_db}
@@ -227,7 +230,7 @@ services:
     container_name: mdmp_dashboard
     restart: unless-stopped
     environment:
-      STORAGE_BACKEND: postgres
+      STORAGE_BACKEND: sqlite
       CLEANSING_DB_URL: postgresql://${CLEANSING_DB_USER:-cleansing_user}:${CLEANSING_DB_PASSWORD:-change-me-cleansing}@cleansing_db:5432/${CLEANSING_DB_NAME:-cleansing_db}
       REDIS_URL: redis://redis:6379/0
       OBJECT_STORAGE_ENDPOINT: http://minio:9000

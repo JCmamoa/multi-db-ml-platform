@@ -264,6 +264,7 @@ multi-db-ml-platform/
 - [ADR-002: Three-Database Isolation and Chunked Ingestion](docs/adr/ADR-002-three-database-isolation-and-chunked-ingestion.md)
 - [ADR-003: Lineage Registry, Drift Gates, and Async Exports](docs/adr/ADR-003-lineage-registry-drift-gates-and-async-exports.md)
 - [Data Dictionary](docs/data-dictionary.md)
+- [Free Hosting & VS Code Guide](docs/hosting-and-vscode.md)
 - [GitHub Visibility & Release Metadata](docs/visibility-and-release.md)
 - [Contributing](CONTRIBUTING.md) · [Security](SECURITY.md) · [Changelog](CHANGELOG.md)
 
