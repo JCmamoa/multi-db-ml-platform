@@ -1,4 +1,4 @@
-"""Three isolated databases manager (SQLite for local/CI, PostgreSQL DDL parity).
+"""Three isolated databases manager (SQLite local/CI + PostgreSQL 16 via psycopg v3).
 
 Enforces physical separation between:
 - extracted_db (Staging / Landing)
@@ -11,6 +11,7 @@ No cross-database joins or shared connection objects are permitted.
 from __future__ import annotations
 
 import os
+import re
 import sqlite3
 from collections.abc import Iterator
 from contextlib import contextmanager
@@ -37,6 +38,12 @@ VALID_STATUS_TRANSITIONS: dict[str, set[str]] = {
     "promoted": {"deprecated"},
     "deprecated": set(),
 }
+
+REPO_ROOT = Path(__file__).resolve().parents[1]
+SQL_DIR = REPO_ROOT / "infra" / "sql"
+
+_INSERT_OR_IGNORE_RE = re.compile(r"\bINSERT\s+OR\s+IGNORE\s+INTO\b", flags=re.IGNORECASE)
+_STRFTIME_NOW_RE = re.compile(r"strftime\(\s*'%Y-%m-%dT%H:%M:%fZ'\s*,\s*'now'\s*\)", flags=re.IGNORECASE)
 
 EXTRACTED_SCHEMA_SQL = """
 CREATE TABLE IF NOT EXISTS extracted_batches (
@@ -237,7 +244,7 @@ CREATE TABLE IF NOT EXISTS extraction_variation_matrix (
     duplicate_delta     INTEGER NOT NULL,
     churn_rate          REAL,
     baseline_row_delta  INTEGER NOT NULL,
-    baseline_null_delta REAL NOT NULL,
+    baseline_null_delta DOUBLE PRECISION NOT NULL,
     computed_at         TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ', 'now')),
     PRIMARY KEY (run_id, pipeline_version, source_id, extraction_profile, filter_hash, cleaning_rule)
 );
@@ -366,20 +373,180 @@ BEGIN SELECT RAISE(ABORT, 'Append-only table ml_feature_attributions rejects DEL
 """
 
 
-class ThreeDBStore:
-    """Manages three separate database files (isolated connections & schemas)."""
+def translate_sql_for_postgres(sql: str) -> str:
+    """Translate portable repository SQL (SQLite-style) to PostgreSQL syntax."""
+    translated = _STRFTIME_NOW_RE.sub("NOW()", sql)
+    is_insert_ignore = bool(_INSERT_OR_IGNORE_RE.search(translated))
+    if is_insert_ignore:
+        translated = _INSERT_OR_IGNORE_RE.sub("INSERT INTO", translated)
 
-    def __init__(self, data_dir: Path | str | None = None) -> None:
+    # Convert positional '?' placeholders outside single-quoted string literals to '%s'
+    out: list[str] = []
+    in_quote = False
+    i = 0
+    while i < len(translated):
+        ch = translated[i]
+        if ch == "'":
+            out.append(ch)
+            if in_quote and i + 1 < len(translated) and translated[i + 1] == "'":
+                out.append("'")
+                i += 2
+                continue
+            in_quote = not in_quote
+        elif ch == "?" and not in_quote:
+            out.append("%s")
+        else:
+            out.append(ch)
+        i += 1
+
+    pg_sql = "".join(out).rstrip()
+    if is_insert_ignore and "ON CONFLICT" not in pg_sql.upper():
+        has_semicolon = pg_sql.endswith(";")
+        core = pg_sql[:-1].rstrip() if has_semicolon else pg_sql
+        pg_sql = f"{core} ON CONFLICT DO NOTHING" + (";" if has_semicolon else "")
+    return pg_sql
+
+
+class PostgresRow(dict[str, Any]):
+    """Hybrid row supporting both key lookup (row['col']) and positional index (row[0])."""
+
+    def __init__(self, columns: list[str], values: tuple[Any, ...]) -> None:
+        super().__init__(zip(columns, values, strict=True))
+        self._values = values
+
+    def __getitem__(self, key: Any) -> Any:
+        if isinstance(key, int):
+            return self._values[key]
+        return super().__getitem__(key)
+
+
+class PostgresCursorWrapper:
+    """Thin DB-API cursor wrapper returning PostgresRow objects."""
+
+    def __init__(self, raw_cursor: Any) -> None:
+        self._cur = raw_cursor
+
+    def _wrap_row(self, row: Any) -> Any:
+        if row is None:
+            return None
+        if isinstance(row, dict):
+            cols = list(row.keys())
+            return PostgresRow(cols, tuple(row.values()))
+        desc = getattr(self._cur, "description", None)
+        if desc:
+            cols = [d[0] for d in desc]
+            return PostgresRow(cols, tuple(row))
+        return row
+
+    def fetchone(self) -> Any:
+        return self._wrap_row(self._cur.fetchone())
+
+    def fetchall(self) -> list[Any]:
+        return [self._wrap_row(r) for r in self._cur.fetchall()]
+
+    @property
+    def rowcount(self) -> int:
+        rc = getattr(self._cur, "rowcount", 0)
+        return int(rc) if rc and rc > 0 else 0
+
+
+class PostgresConnWrapper:
+    """Adapts a psycopg v3 connection to the ThreeDBStore SQLite-compatible interface."""
+
+    def __init__(self, raw_conn: Any) -> None:
+        self._conn = raw_conn
+        self.total_changes = 0
+
+    def execute(self, sql: str, params: tuple[Any, ...] = ()) -> PostgresCursorWrapper:
+        pg_sql = translate_sql_for_postgres(sql)
+        cur = self._conn.cursor()
+        cur.execute(pg_sql, params)
+        wrapped = PostgresCursorWrapper(cur)
+        self.total_changes += wrapped.rowcount
+        return wrapped
+
+    def executemany(self, sql: str, seq_of_params: list[tuple[Any, ...]]) -> None:
+        if not seq_of_params:
+            return
+        pg_sql = translate_sql_for_postgres(sql)
+        cur = self._conn.cursor()
+        # Execute rowcount-accurate loop for ON CONFLICT DO NOTHING inserts
+        if "ON CONFLICT DO NOTHING" in pg_sql.upper():
+            for params in seq_of_params:
+                cur.execute(pg_sql, params)
+                rc = getattr(cur, "rowcount", 0)
+                if rc and rc > 0:
+                    self.total_changes += int(rc)
+        else:
+            cur.executemany(pg_sql, seq_of_params)
+            rc = getattr(cur, "rowcount", 0)
+            if rc and rc > 0:
+                self.total_changes += int(rc)
+
+    def executescript(self, sql_script: str) -> None:
+        cur = self._conn.cursor()
+        cur.execute(sql_script)
+
+    def commit(self) -> None:
+        self._conn.commit()
+
+    def rollback(self) -> None:
+        self._conn.rollback()
+
+    def close(self) -> None:
+        self._conn.close()
+
+
+class ThreeDBStore:
+    """Manages three separate databases (isolated connections & schemas).
+
+    Supports both:
+    - ``backend="sqlite"``   (3 isolated SQLite files — zero-infra local & CI mode)
+    - ``backend="postgres"`` (3 isolated PostgreSQL 16 DBs via psycopg v3)
+    """
+
+    def __init__(
+        self,
+        data_dir: Path | str | None = None,
+        backend: str | None = None,
+        extracted_db_url: str | None = None,
+        raw_db_url: str | None = None,
+        cleansing_db_url: str | None = None,
+    ) -> None:
+        self.backend = (backend or os.environ.get("STORAGE_BACKEND", "sqlite")).strip().lower()
+        if self.backend not in {"sqlite", "postgres"}:
+            raise ValueError(f"Unsupported STORAGE_BACKEND: {self.backend!r} (expected 'sqlite' or 'postgres')")
+
         base = Path(data_dir or os.environ.get("DATA_DIR", "runtime_data"))
         self.data_dir = base
         self.db_dir = base / "dbs"
-        self.db_dir.mkdir(parents=True, exist_ok=True)
         self.extracted_path = self.db_dir / "extracted_db.sqlite"
         self.raw_path = self.db_dir / "raw_db.sqlite"
         self.cleansing_path = self.db_dir / "cleansing_db.sqlite"
 
+        self.extracted_db_url = extracted_db_url or os.environ.get("EXTRACTED_DB_URL", "")
+        self.raw_db_url = raw_db_url or os.environ.get("RAW_DB_URL", "")
+        self.cleansing_db_url = cleansing_db_url or os.environ.get("CLEANSING_DB_URL", "")
+
+        if self.backend == "sqlite":
+            self.db_dir.mkdir(parents=True, exist_ok=True)
+
+    @classmethod
+    def from_env(cls, data_dir: Path | str | None = None) -> ThreeDBStore:
+        """Construct store using STORAGE_BACKEND and *_DB_URL environment variables."""
+        return cls(data_dir=data_dir)
+
     def init_all(self) -> None:
         """Create schemas, composite PKs, indexes, and triggers in all three DBs."""
+        if self.backend == "postgres":
+            with self.connect_extracted() as conn:
+                conn.executescript((SQL_DIR / "001_extracted_db.sql").read_text(encoding="utf-8"))
+            with self.connect_raw() as conn:
+                conn.executescript((SQL_DIR / "002_raw_db.sql").read_text(encoding="utf-8"))
+            with self.connect_cleansing() as conn:
+                conn.executescript((SQL_DIR / "003_cleansing_db.sql").read_text(encoding="utf-8"))
+            return
+
         with self.connect_extracted() as conn:
             conn.executescript(EXTRACTED_SCHEMA_SQL)
         with self.connect_raw() as conn:
@@ -388,16 +555,33 @@ class ThreeDBStore:
             conn.executescript(CLEANSING_SCHEMA_SQL)
 
     @staticmethod
-    def _open(path: Path) -> sqlite3.Connection:
+    def _open_sqlite(path: Path) -> sqlite3.Connection:
         conn = sqlite3.connect(str(path), timeout=30.0)
         conn.row_factory = sqlite3.Row
         conn.execute("PRAGMA journal_mode=WAL;")
         conn.execute("PRAGMA foreign_keys=ON;")
         return conn
 
+    @staticmethod
+    def _open_postgres(url: str, db_label: str) -> PostgresConnWrapper:
+        if not url:
+            raise ValueError(f"PostgreSQL URL not configured for {db_label}")
+        try:
+            import psycopg  # type: ignore[import-not-found]
+        except ImportError as exc:
+            raise RuntimeError(
+                "psycopg is required for STORAGE_BACKEND=postgres. Install with: pip install 'psycopg[binary]>=3.2'"
+            ) from exc
+        raw_conn = psycopg.connect(url, connect_timeout=10)
+        return PostgresConnWrapper(raw_conn)
+
     @contextmanager
-    def connect_extracted(self) -> Iterator[sqlite3.Connection]:
-        conn = self._open(self.extracted_path)
+    def _connect(self, sqlite_path: Path, pg_url: str, db_label: str) -> Iterator[Any]:
+        conn: Any = (
+            self._open_postgres(pg_url, db_label)
+            if self.backend == "postgres"
+            else self._open_sqlite(sqlite_path)
+        )
         try:
             yield conn
             conn.commit()
@@ -408,30 +592,32 @@ class ThreeDBStore:
             conn.close()
 
     @contextmanager
-    def connect_raw(self) -> Iterator[sqlite3.Connection]:
-        conn = self._open(self.raw_path)
-        try:
+    def connect_extracted(self) -> Iterator[Any]:
+        with self._connect(self.extracted_path, self.extracted_db_url, "extracted_db") as conn:
             yield conn
-            conn.commit()
-        except Exception:
-            conn.rollback()
-            raise
-        finally:
-            conn.close()
 
     @contextmanager
-    def connect_cleansing(self) -> Iterator[sqlite3.Connection]:
-        conn = self._open(self.cleansing_path)
-        try:
+    def connect_raw(self) -> Iterator[Any]:
+        with self._connect(self.raw_path, self.raw_db_url, "raw_db") as conn:
             yield conn
-            conn.commit()
-        except Exception:
-            conn.rollback()
-            raise
-        finally:
-            conn.close()
+
+    @contextmanager
+    def connect_cleansing(self) -> Iterator[Any]:
+        with self._connect(self.cleansing_path, self.cleansing_db_url, "cleansing_db") as conn:
+            yield conn
 
     def db_sizes(self) -> dict[str, int]:
+        if self.backend == "postgres":
+            sizes: dict[str, int] = {}
+            for label, ctx in (
+                ("extracted_db", self.connect_extracted),
+                ("raw_db", self.connect_raw),
+                ("cleansing_db", self.connect_cleansing),
+            ):
+                with ctx() as conn:
+                    row = conn.execute("SELECT pg_database_size(current_database())").fetchone()
+                    sizes[label] = int(row[0]) if row else 0
+            return sizes
         return {
             "extracted_db": self.extracted_path.stat().st_size if self.extracted_path.exists() else 0,
             "raw_db": self.raw_path.stat().st_size if self.raw_path.exists() else 0,
@@ -439,6 +625,6 @@ class ThreeDBStore:
         }
 
 
-def fetch_dicts(conn: sqlite3.Connection, sql: str, params: tuple[Any, ...] = ()) -> list[dict[str, Any]]:
+def fetch_dicts(conn: Any, sql: str, params: tuple[Any, ...] = ()) -> list[dict[str, Any]]:
     rows = conn.execute(sql, params).fetchall()
     return [dict(r) for r in rows]

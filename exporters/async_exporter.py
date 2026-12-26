@@ -33,6 +33,9 @@ def export_run_bundle(
     output_dir: Path,
     sample_limit: int = EXCEL_SAMPLE_LIMIT,
     logger: StructuredLogger | None = None,
+    storage_client: Any | None = None,
+    export_bucket: str = "async-exports",
+    mq_publisher: Any | None = None,
 ) -> dict[str, Any]:
     """Generate multi-sheet .xlsx, full-volume Parquet (or csv.gz fallback), and sidecar manifest."""
     output_dir.mkdir(parents=True, exist_ok=True)
@@ -189,6 +192,36 @@ def export_run_bundle(
     manifest_path = output_dir / f"{stem}.manifest.json"
     manifest_path.write_text(json.dumps(sidecar, indent=2), encoding="utf-8")
 
+    uploaded_uris: list[str] = []
+    if storage_client is not None:
+        prefix = f"{pipeline_version}/{run_id}"
+        for local_file in (xlsx_path, snapshot_path, manifest_path):
+            try:
+                uri = storage_client.upload_file(local_file, export_bucket, f"{prefix}/{local_file.name}")
+                uploaded_uris.append(uri)
+            except Exception as st_exc:
+                if logger is not None:
+                    logger.warning("export_upload_failed", file=local_file.name, error=str(st_exc))
+    if uploaded_uris:
+        sidecar["uploaded_uris"] = uploaded_uris
+        manifest_path.write_text(json.dumps(sidecar, indent=2), encoding="utf-8")
+
+    if mq_publisher is not None:
+        try:
+            mq_publisher.publish_event(
+                routing_key="export.completed",
+                payload={
+                    "run_id": run_id,
+                    "pipeline_version": pipeline_version,
+                    "xlsx_file": xlsx_path.name,
+                    "snapshot_file": snapshot_path.name,
+                    "uploaded_uris": uploaded_uris,
+                },
+            )
+        except Exception as mq_exc:
+            if logger is not None:
+                logger.warning("export_event_publish_failed", error=str(mq_exc))
+
     if logger is not None:
         logger.info("export_bundle_complete", **{k: v for k, v in sidecar.items() if "sha256" not in k})
     return {**sidecar, "manifest_path": str(manifest_path), "xlsx_path": str(xlsx_path), "snapshot_path": str(snapshot_path)}
@@ -200,10 +233,24 @@ def submit_async_export(
     pipeline_version: str,
     output_dir: Path,
     logger: StructuredLogger | None = None,
+    storage_client: Any | None = None,
+    export_bucket: str = "async-exports",
+    mq_publisher: Any | None = None,
 ) -> Future[dict[str, Any]]:
     """Run export asynchronously in a background worker thread."""
     executor = ThreadPoolExecutor(max_workers=1, thread_name_prefix="mdmp-export")
-    future = executor.submit(export_run_bundle, store, run_id, pipeline_version, output_dir, EXCEL_SAMPLE_LIMIT, logger)
+    future = executor.submit(
+        export_run_bundle,
+        store,
+        run_id,
+        pipeline_version,
+        output_dir,
+        EXCEL_SAMPLE_LIMIT,
+        logger,
+        storage_client,
+        export_bucket,
+        mq_publisher,
+    )
     executor.shutdown(wait=False)
     return future
 

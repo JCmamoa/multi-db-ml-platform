@@ -10,6 +10,7 @@ import pandas as pd
 import streamlit as st
 
 from exporters.async_exporter import diff_runs
+from processing.integrations import RedisCacheClient
 from processing.storage import ThreeDBStore, fetch_dicts
 
 st.set_page_config(
@@ -18,20 +19,37 @@ st.set_page_config(
 )
 
 DATA_DIR = Path(os.environ.get("DATA_DIR", "runtime_data"))
-store = ThreeDBStore(DATA_DIR)
+store = ThreeDBStore.from_env(DATA_DIR)
+cache = RedisCacheClient.from_env()
 
 st.title("Multi-DB Data Pipeline & ML Platform")
-st.caption("Reads exclusively from `cleansing_db` (Curated / Silver + Gold). Zero direct access to `extracted_db` or `raw_db`.")
+st.caption(
+    f"Backend: `{store.backend}`  |  Reads exclusively from `cleansing_db` "
+    "(Curated / Silver + Gold). Zero direct access to `extracted_db` or `raw_db`."
+)
 
-if not store.cleansing_path.exists():
+if store.backend == "sqlite" and not store.cleansing_path.exists():
     st.warning("No cleansing_db found yet. Run `make demo` first to generate the synthetic end-to-end dataset.")
     st.stop()
 
-with store.connect_cleansing() as conn:
-    manifests = fetch_dicts(
-        conn,
-        "SELECT * FROM cleansing_run_manifest ORDER BY created_at DESC",
-    )
+manifests = None
+if cache is not None:
+    try:
+        manifests = cache.get_json("mdmp:manifests:all")
+    except Exception:
+        manifests = None
+
+if manifests is None:
+    with store.connect_cleansing() as conn:
+        manifests = fetch_dicts(
+            conn,
+            "SELECT * FROM cleansing_run_manifest ORDER BY created_at DESC",
+        )
+    if cache is not None and manifests:
+        try:
+            cache.set_json("mdmp:manifests:all", manifests, ttl_seconds=30)
+        except Exception:
+            pass
 
 if not manifests:
     st.warning("cleansing_run_manifest is empty. Execute `make demo` to populate runs.")

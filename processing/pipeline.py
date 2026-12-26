@@ -51,6 +51,7 @@ def ingest_sources_to_extracted_and_raw(
     logger: StructuredLogger | None = None,
     metrics: MetricsRegistry | None = None,
     dlq_jsonl_path: Path | None = None,
+    mq_publisher: Any | None = None,
 ) -> list[BatchIngestSummary]:
     """Stream CSV chunks into extracted_db (mirror) and raw_db (immutable Bronze + DLQ)."""
     summaries: list[BatchIngestSummary] = []
@@ -122,20 +123,22 @@ def ingest_sources_to_extracted_and_raw(
                             payload_str,
                         )
                     )
+                    dlq_event = {
+                        "source_id": source_id,
+                        "batch_id": batch_id,
+                        "row_number": row_num,
+                        "error_type": type(exc).__name__,
+                        "error_message": str(exc),
+                    }
                     if dlq_jsonl_path is not None:
                         with dlq_jsonl_path.open("a", encoding="utf-8") as fh:
-                            fh.write(
-                                json.dumps(
-                                    {
-                                        "source_id": source_id,
-                                        "batch_id": batch_id,
-                                        "row_number": row_num,
-                                        "error_type": type(exc).__name__,
-                                        "error_message": str(exc),
-                                    }
-                                )
-                                + "\n"
-                            )
+                            fh.write(json.dumps(dlq_event) + "\n")
+                    if mq_publisher is not None:
+                        try:
+                            mq_publisher.publish_dlq_event(dlq_event)
+                        except Exception as mq_exc:
+                            if logger is not None:
+                                logger.warning("dlq_publish_failed", error=str(mq_exc), **dlq_event)
 
             with store.connect_extracted() as ext_conn:
                 ext_conn.executemany(
