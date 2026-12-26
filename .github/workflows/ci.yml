@@ -1,0 +1,50 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+
+permissions:
+  contents: read
+
+jobs:
+  validate-and-test:
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        python-version: ["3.11", "3.12"]
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Validate Docker Compose configuration
+        run: docker compose config --quiet
+
+      - name: Set up Python ${{ matrix.python-version }}
+        uses: actions/setup-python@v5
+        with:
+          python-version: ${{ matrix.python-version }}
+          cache: pip
+
+      - name: Install dependencies
+        run: |
+          python -m pip install --upgrade pip
+          pip install -e ".[dev]"
+
+      - name: Lint with ruff
+        run: ruff check .
+
+      - name: Run automated tests (schema, lineage, resilience, end-to-end)
+        run: pytest -q
+
+      - name: Run synthetic demo smoke pipeline
+        run: |
+          python -m processing.run_demo --output-dir /tmp/mdmp_ci_demo --scale 0.3
+          python -m infra.healthcheck
+        env:
+          STORAGE_BACKEND: sqlite
+          DATA_DIR: /tmp/mdmp_ci_demo

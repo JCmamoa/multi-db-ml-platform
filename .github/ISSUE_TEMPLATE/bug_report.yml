@@ -1,0 +1,18 @@
+name: Bug report
+description: Report a defect, lineage violation, or broken workflow
+labels: ["bug"]
+body:
+  - type: textarea
+    id: summary
+    attributes:
+      label: What happened?
+      description: Concise description of the bug and expected behavior.
+    validations:
+      required: true
+  - type: textarea
+    id: repro
+    attributes:
+      label: Reproduction steps
+      description: Commands, flags, and environment (Docker Compose vs SQLite local mode).
+    validations:
+      required: true
