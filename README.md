@@ -1,27 +1,79 @@
 # Multi-DB Data Pipeline & ML Platform
 
-A reproducible, high-volume data engineering and batch machine learning monorepo built around **three physically isolated databases**, **chunked streaming ingestion**, **append-only versioned runs**, **automated variation tracking**, and **asynchronous multi-sheet reporting**.
+[![CI](https://github.com/JCmamoa/multi-db-ml-platform/actions/workflows/ci.yml/badge.svg)](https://github.com/JCmamoa/multi-db-ml-platform/actions/workflows/ci.yml)
+![Python](https://img.shields.io/badge/python-3.11%20%7C%203.12%20%7C%203.13-3776ab)
+![Docker Compose](https://img.shields.io/badge/docker--compose-3%20isolated%20DBs-2496ed)
+[![License: MIT](https://img.shields.io/badge/license-MIT-22c55e.svg)](LICENSE)
 
-> **Project status:** Phase 1 — Repository skeleton & governance only. No application code, Docker Compose definitions, or SQL migrations are implemented yet.
+A reproducible, high-volume data engineering and batch machine learning monorepo built around **three physically isolated databases**, **chunked streaming ingestion**, **append-only versioned runs (`run_id` + `pipeline_version`)**, **drift-gated model promotion**, **async multi-sheet Excel/Parquet exports**, and **full observability**.
 
-## Repository Layout
+![Platform animated demo](docs/assets/platform_demo.gif)
 
-```text
-multi-db-ml-platform/
-├── docs/
-│   └── adr/
-│       └── ADR-001-append-only-runs-and-data-exclusion.md
-├── ingestion/    # Connectors (Kaggle, IBM, open gov feeds), chunked readers, DLQ routing
-├── processing/   # Extracted -> Raw -> Cleansing stages & extraction variation matrix
-├── ml/           # Batch training, evaluation, drift reports, feature attributions, registry
-├── exporters/    # Async multi-sheet .xlsx workbooks, .parquet snapshots, sidecar manifests
-├── dashboard/    # Visual UI, active promoted-run badge, historical diffing, export triggers
-├── infra/        # Local orchestration configs, healthchecks, network isolation
-├── tests/        # Schema/lineage contract tests, unit tests, deterministic fixture smoke tests
-├── .env.example  # Placeholder config for 3 DBs, ML registry, and object storage
-├── .gitignore    # Blocks heavy datasets, DB volumes, secrets, artifacts, virtualenvs
-└── README.md
-```
+> **Synthetic demo & deployment note:** All metrics, screenshots, and the animated GIF above are generated directly from the deterministic synthetic demo runner (`make demo`, `seed=42`) using raw-shaped `kaggle_telco`, `ibm_telco`, and `open_gov_regional` fixtures — zero real PII or Kaggle credentials required. No public cloud staging deployment is hosted yet (to avoid cold-start hibernation or managed DB costs); anyone can launch the complete stack locally with a single command (`docker compose up` or `make demo`).
+
+---
+
+## Problem Solved
+
+Data and ML teams pulling large public datasets (Kaggle, IBM samples, open government feeds) repeatedly hit four failure modes:
+
+1. **Blast radius & leakage:** Mixing staging payloads, raw audit tables, ML features, and BI dashboards inside one database leads to accidental cross-layer joins, target leakage (e.g., IBM post-event `Churn Score`/`Churn Reason` columns), and dashboard queries starving ingestion.
+2. **Silent overwrites:** Re-running cleaning rules or retraining models in place destroys historical lineage, making audits, rollbacks, and regression diffing impossible.
+3. **Out-of-memory ingestion & fragile exports:** Loading full CSV dumps into RAM crashes small containers, and synchronous Excel exports time out web apps.
+4. **Unverified model promotion:** Dashboards and downstream spreadsheets consume unvalidated or drifted runs when there is no explicit promotion gate.
+
+This platform solves all four with **physical three-DB isolation**, **bounded-memory chunking + DLQ quarantine**, **append-only `(run_id, pipeline_version)` lineage enforced by DB triggers**, **automated quality/drift promotion gates**, and **async multi-sheet exports with SHA-256 sidecar manifests**.
+
+## Target Audience
+
+- **Data Engineers & Analytics Engineers** building auditable Bronze/Silver/Gold pipelines with strict schema isolation and DLQ resilience.
+- **ML Engineers / MLOps Teams** requiring reproducible snapshot-pinned batch training, cost-aware thresholding, drift monitoring, and guarded run promotion.
+- **Technical Reviewers & Hiring Managers** evaluating end-to-end systems design, database governance, CI/CD, observability, and clean documentation.
+
+---
+
+## Results Achieved (Synthetic Demo, `seed=42`)
+
+Executed end-to-end via `python -m processing.run_demo --output-dir runtime_data` across **two append-only runs** (`v1.0.0` baseline → `v1.1.0` winsorized):
+
+| Stage / Check | Measured Result |
+| --- | --- |
+| **Staging ingestion (`extracted_db`)** | `2,073` rows streamed in `150`-row chunks (`915` `kaggle_telco`, `708` `ibm_telco`, `450` `open_gov_regional`) |
+| **Bronze normalization (`raw_db`)** | `2,050` unique rows committed; **`15` duplicate hashes** deduplicated idempotently |
+| **DLQ quarantine (`raw_dlq_events`)** | **`8` malformed rows** isolated with error metadata without aborting the batch |
+| **Leakage blocking** | **`4` IBM post-event columns stripped** (`Churn Label`, `Churn Reason`, `Churn Score`, `Customer Status`) |
+| **Variation matrix** | `9` rows per run (`3` sources × `3` cleaning rules: `baseline_strict`, `dedup_impute_median`, `winsorize_outliers`) |
+| **Lifecycle enforcement** | `1.0.0 / run_20261226_001` automatically transitioned `promoted` → **`deprecated`** when `1.1.0 / run_20261226_002` passed gates and became **`promoted`** |
+| **Export bundle** | Valid 4-sheet `.xlsx` (`Executive_Summary`, `Extraction_Variations`, `ML_Predictions_Sample`, `Run_Audit`) + full `csv.gz` snapshot (`747` predictions; Parquet when `pyarrow` is installed) + SHA-256 sidecar manifest |
+| **Observability outputs** | Structured JSON event log (`pipeline_events.jsonl`) + Prometheus exposition file (`pipeline.prom`) + healthcheck JSON (`healthy: true`) |
+| **Automated verification** | `ruff check .` (0 errors), `docker compose config --quiet` (OK), `pytest -q` (**9 passed**) |
+
+### ML Comparison & Drift Monitoring (`v1.1.0 / run_20261226_002`)
+
+Selected candidate by 5-fold stratified CV PR-AUC: **`logistic_regression`** (CV PR-AUC `0.7079` vs `0.6777` random forest vs `0.6521` hist gradient boosting). Cost-aware threshold tuned on OOF probabilities (`FN=5, FP=1`): **`0.14`**.
+
+| Scope | PR-AUC | ROC-AUC | Recall | Precision | Business Cost | Drift Flags |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| Holdout default (`297` rows @ `0.50`) | `0.7515` | `0.8020` | `0.6640` | `0.7217` | `242` | `0 / 9` |
+| Holdout cost-tuned (`297` rows @ `0.14`) | `0.7515` | `0.8020` | **`0.9920`** | `0.4593` | **`151`** (`-37.6%`) | `0 / 9` |
+| External shifted default (`450` rows @ `0.50`) | `0.9020` | `0.7619` | `0.9341` | `0.8253` | `184` | **`9 / 9`** |
+| External shifted tuned (`450` rows @ `0.14`) | `0.9020` | `0.7619` | `1.0000` | `0.7756` | `101` | **`9 / 9`** |
+
+> **Honest run-diff takeaway (`v1.0.0` vs `v1.1.0`):** `baseline_strict` (`v1.0.0`) scored holdout PR-AUC `0.7520` / cost `144` vs `winsorize_outliers` (`v1.1.0`) PR-AUC `0.7515` / cost `151` (`+7` cost, `+7` FP, `0` FN delta). Both passed holdout drift (`0` flags) and PR-AUC gates, and the difference is surfaced transparently in the Run Diff panel rather than hidden.
+
+---
+
+## Screenshots
+
+| Overview, 3-DB Funnel & Lifecycle Manifest | Extraction Variation Matrix |
+| :---: | :---: |
+| ![Overview and lineage](docs/assets/01_overview_and_lineage.png) | ![Extraction variations](docs/assets/02_extraction_variations.png) |
+
+| Batch ML, Drift Monitoring & Attributions | Historical Run Diff & Export Sidecar Manifest |
+| :---: | :---: |
+| ![ML metrics and drift](docs/assets/03_ml_metrics_and_drift.png) | ![Run diff and exports](docs/assets/04_run_diff_and_exports.png) |
+
+---
 
 ## Architecture Overview
 
@@ -29,130 +81,192 @@ multi-db-ml-platform/
 flowchart LR
     subgraph Sources["External Public Sources"]
         K["Kaggle Datasets<br/>(authenticated API/CLI)"]
-        I["IBM Sample Datasets<br/>(public feeds)"]
-        G["Open Government Feeds<br/>(e.g., IBGE / BCB)"]
+        I["IBM Sample Datasets<br/>(leakage cols blocked)"]
+        G["Open Government Feeds<br/>(regional / macro)"]
     end
 
-    subgraph Ingest["Ingestion Layer (Chunked)"]
-        W["Streaming Readers<br/>+ Schema Validation"]
-        MQ["Message Broker<br/>(RabbitMQ + DLQ)"]
+    subgraph Ingest["Chunked Ingestion Layer"]
+        W["Streaming CSV Reader<br/>+ SHA-256 + Idempotency"]
+        MQ["RabbitMQ + DLX/DLQ<br/>(malformed chunks)"]
     end
 
-    subgraph Databases["Three Isolated Databases"]
-        DB1[("DB 1: extracted_db<br/>Staging / Landing<br/>(append-only mirror)")]
-        DB2[("DB 2: raw_db<br/>Raw / Bronze<br/>(immutable audit)")]
-        DB3[("DB 3: cleansing_db<br/>Curated / Silver + Gold<br/>(run_id + pipeline_version)")]
+    subgraph DBs["Three Physically Isolated Databases"]
+        DB1[("extracted_db<br/>Staging / Landing<br/>extracted_net :5433")]
+        DB2[("raw_db<br/>Raw / Bronze<br/>raw_net :5434")]
+        DB3[("cleansing_db<br/>Silver + Gold + ML<br/>cleansing_net :5435")]
     end
 
-    subgraph Storage["Shared Infrastructure"]
-        OBJ["Object Storage<br/>(MinIO / S3-compatible)<br/>Raw payloads, Parquet, .xlsx"]
-        REG["ML Registry<br/>(Models, scalers, metadata)"]
+    subgraph Infra["Shared Infrastructure"]
+        OBJ["MinIO Object Storage<br/>(:9000 / :9001)"]
+        REDIS["Redis Cache<br/>(:6379)"]
+        OBS["Structured JSON Logs<br/>+ Prometheus Metrics"]
     end
 
-    subgraph ML["Batch ML Layer"]
-        TRAIN["Train / Score<br/>(pinned snapshot)"]
-        EVAL["Metrics, Drift &<br/>Feature Attributions"]
+    subgraph ML["Decoupled Batch ML"]
+        TRAIN["CV Selection + Cost Tuning<br/>+ Drift + Attributions"]
+        GATE["Promotion Gate<br/>(draft -> validated -> promoted)"]
     end
 
-    subgraph Serve["Delivery Layer"]
-        EXP["Async Exporter<br/>(.xlsx + .parquet + manifest)"]
-        UI["Dashboard UI<br/>(promoted badge + run diff)"]
+    subgraph Serve["Delivery Layer (cleansing_db only)"]
+        EXP["Async Exporter<br/>(.xlsx + Parquet/csv.gz + manifest)"]
+        UI["Streamlit Dashboard<br/>(:8501)"]
     end
 
     K & I & G --> W
-    W -->|malformed chunks| MQ
-    W -->|batch mirror + checksum| DB1
-    W -->|large payloads| OBJ
-    DB1 -->|typed + idempotency hash| DB2
-    DB2 -->|cleaning rules + variations| DB3
-    DB3 -->|pinned feature snapshot| TRAIN
-    TRAIN --> REG
-    TRAIN --> EVAL
-    EVAL -->|versioned ML outputs| DB3
+    W -->|malformed rows| MQ
+    W -->|raw mirror + checksum| DB1
+    W -->|typed + dedup hash| DB2
+    DB2 -->|cleaning rules + variation matrix| DB3
+    DB3 -->|pinned snapshot| TRAIN
+    TRAIN --> GATE
+    TRAIN -->|versioned ML rows| DB3
+    GATE -->|lifecycle update| DB3
     DB3 --> EXP
     EXP --> OBJ
     DB3 --> UI
-    OBJ --> UI
+    REDIS -.-> UI
+    W & TRAIN & EXP --> OBS
 ```
 
-## Three-Database Isolation Rules
+### Three-Database Isolation Rules
 
-The three pipeline stages are separated into **distinct database instances** with separate credentials, volumes, retention policies, and write permissions — never mixed inside schemas of a single database.
-
-| Rule | `extracted_db` (Staging / Landing) | `raw_db` (Raw / Bronze) | `cleansing_db` (Curated / Silver + Gold) |
+| Rule | `extracted_db` (Staging) | `raw_db` (Bronze) | `cleansing_db` (Silver + Gold + ML) |
 | --- | --- | --- | --- |
-| **Role** | Faithful mirror of incoming payloads from Kaggle, IBM, and open government feeds | Immutable, minimally typed record for audit and replay | Curated features, variation matrices, manifests, and ML outputs for BI/ML |
-| **Stored data** | Raw payloads, metadata, `source_id`, `batch_id`, checksum, ingestion timestamp | Minimally typed rows, idempotency key `(source_id, batch_id, record_hash)`, reprocessing history | `cleansed_records`, `cleansed_features`, `extraction_variation_matrix`, `cleansing_run_manifest`, `ml_predictions`, `ml_evaluation_metrics`, `ml_drift_reports`, `ml_feature_attributions` |
-| **Write mode** | Append-only batch writes | Append-only / immutable inserts | Append-only per `(run_id, pipeline_version)` |
-| **Indexing / Storage** | Partitioned by date/batch; no heavy joins | Long retention; indexed only by source/batch/idempotency keys | Partitioned with composite PKs and indexes leading with `(run_id, pipeline_version)`; pre-aggregated BI summaries |
-| **Cross-DB boundary** | Isolated credentials & volume; read only by Raw ingestion step | Isolated credentials & volume; never queried directly by dashboard or ML | Isolated credentials & volume; sole database exposed to ML training/scoring, exporters, and dashboard |
+| **Docker network / port** | `extracted_net` / `5433` | `raw_net` / `5434` | `cleansing_net` / `5435` |
+| **Role** | Append-only source mirror | Immutable normalized audit | Curated features, variation matrix, manifests, ML |
+| **Primary key strategy** | `(batch_id, source_id, row_number, ingested_at)` | `(source_id, batch_id, record_hash)` | Leading `(run_id, pipeline_version, ...)` |
+| **Write mode** | Append-only (triggers block UPDATE/DELETE) | Append-only (triggers block UPDATE/DELETE) | Append-only per run + guarded status updates |
+| **Dashboard access** | **Forbidden (network-isolated)** | **Forbidden (network-isolated)** | **Allowed (sole BI/ML database)** |
 
-**Additional operational rules:**
-- No direct cross-database joins or shared database roles between `extracted_db`, `raw_db`, and `cleansing_db`.
-- No application service may bypass `raw_db` to feed `cleansing_db` directly from external sources.
-- Large binary/raw source dumps stay in object storage or local gitignored staging — never in Git.
-- Every memory-intensive ingestion step processes data in bounded chunks to prevent OOM failures.
+### Lineage Contract: `run_id` + `pipeline_version`
 
-## Lineage Contract: `run_id` + `pipeline_version`
+- Every cleansing table (`cleansing_run_manifest`, `cleansed_records`, `cleansed_features`, `extraction_variation_matrix`) and every ML table (`ml_predictions`, `ml_evaluation_metrics`, `ml_drift_reports`, `ml_feature_attributions`) enforces `run_id` and `pipeline_version` as the leading columns of its composite primary key and leading index.
+- All ML output tables additionally record `model_id`, `model_version`, and `training_run_id`.
+- Lifecycle transitions in `cleansing_run_manifest` are enforced by database triggers:
+  ```text
+  draft ──> validated ──> promoted ──> deprecated
+  ```
+- Every async export ships with an immutable `.manifest.json` sidecar containing `run_id`, `pipeline_version`, `filter_hash`, UTC timestamp, and SHA-256 digests.
 
-Every curated dataset and ML output must be fully traceable and reproducible back to its exact code version, input snapshot, and run.
+---
 
-### Mandatory keys
-- Every table in `cleansing_db` (`cleansed_records`, `cleansed_features`, `extraction_variation_matrix`, `cleansing_run_manifest`) **must** include both:
-  - `run_id`: unique identifier for a single pipeline execution.
-  - `pipeline_version`: version identifier of the transformation/feature pipeline logic (e.g., semantic version or release tag).
-- Composite primary keys and leading indexes on all cleansing and ML output tables **must** start with `(run_id, pipeline_version)`.
-- Every ML output table (`ml_predictions`, `ml_evaluation_metrics`, `ml_drift_reports`, `ml_feature_attributions`) **must** additionally record:
-  - `model_id`
-  - `model_version`
-  - `training_run_id`
-- `extraction_variation_matrix` tracks metrics across `(source_id, extraction_profile, filter_hash, cleaning_rule)` including row counts, null rates, duplicate deltas, and baseline variance.
-- Every asynchronous export (multi-sheet `.xlsx` workbook and full-volume `.parquet` snapshot) must ship with a sidecar manifest containing `run_id`, `pipeline_version`, `filter_hash`, and generation timestamp.
+## Observability & Resilience
 
-### Run mutability & status lifecycle
-Runs are **append-only**. Existing run data is never overwritten in place; re-runs and backfills create a new `(run_id, pipeline_version)` entry. Run status in `cleansing_run_manifest` follows the controlled lifecycle defined in [ADR-001](docs/adr/ADR-001-append-only-runs-and-data-exclusion.md):
+- **Structured JSON logging** (`processing/observability.py`): single-line JSON logs with correlation fields (`component`, `event`, `run_id`, `pipeline_version`, `batch_id`, `duration_ms`).
+- **Prometheus metrics export** (`runtime_data/metrics/pipeline.prom`): counters for received/normalized/DLQ/duplicate rows and gauges for holdout PR-AUC, ROC-AUC, recall, business cost, and drift flags.
+- **Retry with exponential backoff + jitter** (`retry_with_backoff`) and **circuit breaker** (`CircuitBreaker`) protecting transient connector/downstream errors.
+- **Dead-letter queue (DLQ)**: RabbitMQ `pipeline.dlx` → `pipeline.dlq` pre-configured in `infra/rabbitmq/definitions.json`, plus append-only `raw_dlq_events` table and JSONL audit log.
+- **Healthchecks**: `pg_isready`, `rabbitmq-diagnostics ping`, `mc ready local`, `redis-cli ping`, Streamlit `/_stcore/health`, and `python -m infra.healthcheck`.
 
-```text
-draft ──> validated ──> promoted ──> deprecated
-```
+---
 
-## Quick Start (Placeholder)
+## Quick Start
 
-Local orchestration, database schemas, workers, and tests will be added in subsequent phases. Once implemented, local setup will follow:
+### Option A: Zero-Docker Local Demo (`Makefile`)
+
+Requires Python 3.10+ (uses 3 physically isolated SQLite databases with full trigger & PK parity):
 
 ```bash
-# 1. Configure local environment variables (never commit .env)
+git clone https://github.com/JCmamoa/multi-db-ml-platform.git
+cd multi-db-ml-platform
 cp .env.example .env
 
-# 2. [Phase 2] Start isolated DBs, broker, cache, and object storage
-# docker compose -f infra/docker-compose.yml up -d
+# Run full end-to-end synthetic pipeline (ingest -> 2 runs -> ML -> promote -> export -> diff)
+make demo
 
-# 3. [Phase 3] Apply schemas and run lineage contract checks
-# <placeholder: migrations & schema validation command>
+# Run full local CI gate (docker compose validation + ruff lint + pytest suite)
+make ci
 
-# 4. [Phase 4] Run chunked ingestion and 3-layer pipeline
-# <placeholder: ingestion & processing CLI command>
-
-# 5. [Phase 5] Run batch ML training/scoring and promotion gate
-# <placeholder: ml train/evaluate/promote CLI command>
-
-# 6. [Phase 6] Trigger async .xlsx / .parquet export with manifest
-# <placeholder: exporter worker command>
-
-# 7. [Phase 7] Launch dashboard UI and run CI test suite
-# <placeholder: dashboard & pytest/lint commands>
+# Launch Streamlit dashboard (connects exclusively to cleansing_db)
+make dashboard
 ```
 
-## Architecture Decision Records
+### Option B: Full Docker Compose Stack (3 Postgres 16 + RabbitMQ + MinIO + Redis + Dashboard)
 
-- [ADR-001: Append-Only Runs, Run Status Lifecycle, and Exclusion of Heavy Datasets from Git](docs/adr/ADR-001-append-only-runs-and-data-exclusion.md)
+```bash
+cp .env.example .env
+docker compose up -d --build   # or: make up
+docker compose ps              # verify healthchecks
+```
 
-## Roadmap
+Local service endpoints:
+- **Streamlit Dashboard:** `http://localhost:8501`
+- **RabbitMQ Management UI:** `http://localhost:15672`
+- **MinIO Console:** `http://localhost:9001`
+- **PostgreSQL instances:** `5433` (`extracted_db`), `5434` (`raw_db`), `5435` (`cleansing_db`)
 
-1. **Phase 1 — Repository Skeleton & Governance** *(current)*
-2. Phase 2 — Docker Compose & Local Orchestration
-3. Phase 3 — Schemas, Partitioning & Lineage Tests
-4. Phase 4 — Chunked Ingestion & 3-Layer Pipeline
-5. Phase 5 — Batch ML, Drift & Lineage Registry
-6. Phase 6 — Async Spreadsheet Exporter
-7. Phase 7 — Dashboard & Recruiter Polish
+---
+
+## Repository Layout
+
+```text
+multi-db-ml-platform/
+├── .github/
+│   ├── ISSUE_TEMPLATE/bug_report.yml
+│   ├── PULL_REQUEST_TEMPLATE.md
+│   └── workflows/ci.yml              # Compose config + ruff + pytest + smoke demo (Py 3.11/3.12)
+├── dashboard/
+│   ├── app.py                        # Streamlit UI restricted to cleansing_db
+│   └── visuals.py                    # Data-backed PNG screenshot & animated GIF generator
+├── docs/
+│   ├── adr/
+│   │   ├── ADR-001-append-only-runs-and-data-exclusion.md
+│   │   ├── ADR-002-three-database-isolation-and-chunked-ingestion.md
+│   │   └── ADR-003-lineage-registry-drift-gates-and-async-exports.md
+│   ├── assets/                       # Generated demo screenshots + platform_demo.gif
+│   ├── data-dictionary.md            # Complete 3-DB schema & export sheet reference
+│   └── visibility-and-release.md     # GitHub About, topics, and release notes template
+├── exporters/
+│   ├── async_exporter.py             # Async export worker, sidecar manifest, run diffing
+│   └── xlsx_writer.py                # Multi-sheet .xlsx (openpyxl + stdlib OOXML fallback)
+├── infra/
+│   ├── docker-compose.yml            # 3 isolated DBs, RabbitMQ DLQ, MinIO, Redis, app
+│   ├── healthcheck.py                # SQLite / PostgreSQL readiness JSON check
+│   ├── rabbitmq/                     # definitions.json + rabbitmq.conf
+│   └── sql/                          # PostgreSQL 16 DDL + partitioning + triggers
+├── ingestion/
+│   ├── chunked_reader.py             # Bounded-memory CSV streaming, idempotency, leakage guard
+│   └── make_fixtures.py              # Deterministic synthetic Kaggle/IBM/open-gov fixtures
+├── ml/
+│   ├── drift.py                      # PSI, KS, category delta, missing-rate drift checks
+│   ├── pipeline.py                   # Stratified CV, cost tuning, attributions, persistence
+│   └── promote.py                    # Quality + drift promotion gate & auto-deprecation
+├── processing/
+│   ├── observability.py              # JSON logger, Prometheus metrics, retry, circuit breaker
+│   ├── pipeline.py                   # 3-layer ETL + extraction_variation_matrix
+│   ├── run_demo.py                   # Full end-to-end synthetic demo orchestrator
+│   └── storage.py                    # Isolated ThreeDBStore + schema/trigger parity
+├── tests/
+│   ├── test_end_to_end.py
+│   ├── test_ingestion_resilience.py
+│   └── test_schema_lineage.py
+├── Dockerfile
+├── docker-compose.yml
+├── Makefile
+├── pyproject.toml
+├── requirements.txt
+├── CHANGELOG.md
+├── CONTRIBUTING.md
+├── SECURITY.md
+└── LICENSE
+```
+
+## Trade-offs & Technical Decisions
+
+- **3 isolated DBs vs 1 multi-schema DB** ([ADR-002](docs/adr/ADR-002-three-database-isolation-and-chunked-ingestion.md)): higher container count locally, traded for true network isolation, independent credentials/volumes, and zero accidental cross-layer joins.
+- **Append-only runs vs in-place updates** ([ADR-001](docs/adr/ADR-001-append-only-runs-and-data-exclusion.md)): higher storage footprint, mitigated by partitioning and retention outside Git, traded for complete auditability and safe run diffing.
+- **Zero-infra SQLite parity alongside PostgreSQL 16 DDL**: lets reviewers and CI run every trigger, lineage check, ML run, and export in seconds without pulling heavy database images, while `docker compose up` deploys the full isolated Postgres + RabbitMQ + MinIO + Redis stack.
+- **Diagnostic external drift vs hard block** ([ADR-003](docs/adr/ADR-003-lineage-registry-drift-gates-and-async-exports.md)): holdout drift gates promotion; out-of-domain external shift is logged visibly (all `9/9` features flagged) instead of silently failing ingestion.
+
+## Documentation Index
+
+- [ADR-001: Append-Only Runs, Status Lifecycle, and Data Exclusion](docs/adr/ADR-001-append-only-runs-and-data-exclusion.md)
+- [ADR-002: Three-Database Isolation and Chunked Ingestion](docs/adr/ADR-002-three-database-isolation-and-chunked-ingestion.md)
+- [ADR-003: Lineage Registry, Drift Gates, and Async Exports](docs/adr/ADR-003-lineage-registry-drift-gates-and-async-exports.md)
+- [Data Dictionary](docs/data-dictionary.md)
+- [GitHub Visibility & Release Metadata](docs/visibility-and-release.md)
+- [Contributing](CONTRIBUTING.md) · [Security](SECURITY.md) · [Changelog](CHANGELOG.md)
+
+## License
+
+Released under the [MIT License](LICENSE).
