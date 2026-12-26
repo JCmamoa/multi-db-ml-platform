@@ -1,0 +1,148 @@
+# =============================================================================
+# Raw, Large & External Datasets (Kaggle, IBM, Open Government Feeds)
+# =============================================================================
+data/
+datasets/
+dumps/
+raw/
+extracted/
+cleansed/
+downloads/
+exports/
+artifacts/
+
+# Kaggle & IBM dataset dumps (never commit large or licensed raw files)
+kaggle_data/
+ibm_data/
+/kaggle/
+/ibm/
+*kaggle*.csv
+*kaggle*.tsv
+*kaggle*.json
+*kaggle*.parquet
+*kaggle*.xlsx
+*kaggle*.zip
+*ibm*.csv
+*ibm*.tsv
+*ibm*.json
+*ibm*.parquet
+*ibm*.xlsx
+*ibm*.zip
+
+# Bulk tabular / archive / spreadsheet files
+*.csv
+*.tsv
+*.parquet
+*.feather
+*.arrow
+*.orc
+*.avro
+*.xlsx
+*.xls
+*.xlsm
+*.zip
+*.tar
+*.tar.gz
+*.tgz
+*.gz
+*.bz2
+*.xz
+*.7z
+
+# Model binaries & local ML registry artifacts
+*.joblib
+*.pkl
+*.pickle
+*.onnx
+*.pt
+*.pth
+*.h5
+*.hdf5
+*.bin
+*.safetensors
+mlruns/
+mlartifacts/
+
+# Allow small deterministic test fixtures only (opt-in under tests/fixtures/)
+!tests/fixtures/
+!tests/fixtures/*.csv
+!tests/fixtures/*.json
+
+# =============================================================================
+# Local Database Volumes, Object Storage & Broker Data
+# =============================================================================
+volumes/
+pgdata/
+pgdata_extracted/
+pgdata_raw/
+pgdata_cleansing/
+postgres-data/
+minio-data/
+minio_data/
+rabbitmq-data/
+redis-data/
+infra/volumes/
+*.db
+*.db-journal
+*.db-shm
+*.db-wal
+*.sqlite
+*.sqlite3
+*.duckdb
+*.duckdb.wal
+*.dump
+*.sql.gz
+*.bak
+
+# =============================================================================
+# Secrets, Environment & Credentials
+# =============================================================================
+.env
+.env.*
+!.env.example
+*.pem
+*.key
+*.crt
+*.p12
+*.pfx
+secrets/
+credentials/
+kaggle.json
+.kaggle/
+.aws/
+.netrc
+
+# =============================================================================
+# Virtual Environments & Language Dependencies
+# =============================================================================
+.venv/
+venv/
+env/
+ENV/
+.conda/
+__pycache__/
+*.py[cod]
+*$py.class
+*.egg-info/
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+.coverage
+htmlcov/
+node_modules/
+dist/
+build/
+
+# =============================================================================
+# Notebooks, Logs, IDE & OS Files
+# =============================================================================
+.ipynb_checkpoints/
+*.log
+logs/
+.vscode/
+.idea/
+.DS_Store
+Thumbs.db
+*.swp
+*.swo
+*~
